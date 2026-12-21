@@ -9,7 +9,7 @@ Docker Compose stack for a home server on a Raspberry Pi 4:
 - **nginx**: reverse proxy, TLS, and the DoH and DNS-over-TLS front ends.
 - **WireGuard**: VPN for remote devices.
 
-Every service runs on both IPv4 and IPv6. **systemd** units and **host scripts** apply the firewall, update DNS records, renew certificates, refresh Pi-hole’s TLS certificate, and optionally deploy new commits and Alpine package upgrades. **Hostinger is entirely optional:** omit `DNS_API` and skip [Hostinger DNS](#hostinger-dns-optional) if you use another DNS provider or static records.
+Every service runs on both IPv4 and IPv6. **systemd** units and **host scripts** apply the firewall, update DNS records, renew certificates, refresh Pi-hole’s TLS certificate, and optionally deploy new commits and Alpine package upgrades. **The DNS helpers are entirely optional:** omit `DNS_PROVIDER` and skip [DNS provider](#dns-provider-optional) if you use another DNS provider or static records.
 
 **License:** GNU General Public License v3.0 — see [LICENSE](LICENSE).
 
@@ -25,7 +25,7 @@ Every service runs on both IPv4 and IPv6. **systemd** units and **host scripts**
 6. [Firewall and rate limits](#firewall-and-rate-limits)
 7. [WireGuard](#wireguard)
 8. [Certificates](#certificates)
-9. [Hostinger DNS (optional)](#hostinger-dns-optional)
+9. [DNS provider (optional)](#dns-provider-optional)
 10. [systemd service](#systemd-service)
 11. [Maintenance](#maintenance)
 12. [Troubleshooting](#troubleshooting)
@@ -59,7 +59,7 @@ Compose starts Unbound first, then Pi-hole, and the rest once Pi-hole is healthy
 | [docker-compose.yaml](docker-compose.yaml) | Service graph, the dual-stack bridge network, healthchecks and image tags. |
 | [.env.example](.env.example) | Every setting you can change; copy it to `.env` (never commit `.env`). |
 | [unbound-docker/](unbound-docker/), [doh-docker/](doh-docker/), [dhcp-relay-docker/](dhcp-relay-docker/), [nginx-docker/](nginx-docker/), [wireguard-docker/](wireguard-docker/) | The locally built images (Pi-hole uses the published image). |
-| [host-scripts/](host-scripts/) | Firewall, certificate renewal, Pi-hole TLS renewal, updates, Alpine package upgrades, and the optional Hostinger DNS helpers. |
+| [host-scripts/](host-scripts/) | Firewall, certificate renewal, Pi-hole TLS renewal, updates, Alpine package upgrades, and the optional Hostinger and Spaceship DNS helpers. |
 | [services-docker.service](services-docker.service) | systemd unit that runs the host scripts, starts the stack at boot, and starts the update service. |
 | [services-docker-update.service](services-docker-update.service), [services-docker-update.timer](services-docker-update.timer) | Optional systemd unit and timer that run [update.sh](host-scripts/update.sh) hourly, and [apk-upgrade.sh](host-scripts/apk-upgrade.sh), which checks at most every 6 hours (see [Updating](#updating)). |
 | [docs/](docs/) | The overview diagram (SVG, follows the light or dark theme). |
@@ -73,7 +73,7 @@ Compose starts Unbound first, then Pi-hole, and the rest once Pi-hole is healthy
 - **Socket buffer for Unbound:** `net.core.rmem_max=1048576` on the host (persist it under `/etc/sysctl.d/`). The container cannot raise the limit itself, so without it Unbound does not get the 1 MB receive buffer (`so-rcvbuf`) its config asks for.
 - **Capabilities** as defined in `docker-compose.yaml`: `NET_ADMIN` for Pi-hole, WireGuard and the DHCP relays, `SYS_NICE` for Pi-hole. Unbound, doh, WireGuard and nginx drop `NET_RAW`, so they cannot forge traffic on the Docker network, and doh-proxy runs as `nobody`. Every container except Pi-hole runs with `no-new-privileges`. No container runs privileged or can load kernel modules.
 - **Persistent host paths** (bind mounts): `/etc/pihole`, `/etc/wireguard`, and, read-only for nginx (which never sees the ACME account key), `/etc/letsencrypt/live`, `/etc/letsencrypt/archive` and `/var/www/certbot`.
-- **Host tools** for the scripts in [host-scripts/](host-scripts/): `nft` and `git` (updates and package checks); `certbot` and `openssl` for TLS; and, only with `DNS_API` (Hostinger), `curl` and `dig` (bind9-dnsutils). Without `dig` the Hostinger scripts fall back to the system resolver, which may not be up yet at boot.
+- **Host tools** for the scripts in [host-scripts/](host-scripts/): `nft` and `git` (updates and package checks); `certbot` and `openssl` for TLS; and, only for the DNS provider scripts, `curl` and `dig` (bind9-dnsutils). Without `dig` those scripts fall back to the system resolver, which may not be up yet at boot.
 
 Both sysctls in one file (replace `eth0` with your `HOST_LAN_IFACE`), then apply it:
 
@@ -103,7 +103,7 @@ sudo sysctl --system
    sudo cp .env.example .env
    ```
 
-   Make it readable by root only, because it can hold the Hostinger token (`DNS_API`), which can rewrite your DNS records and get certificates for your domain:
+   Make it readable by root only, because it can hold your DNS provider’s API keys, which can rewrite your DNS records and get certificates for your domain:
 
    ```bash
    sudo chmod 600 .env
@@ -169,7 +169,7 @@ Settings you are expected to change live in `.env` (see [.env.example](.env.exam
 - **DoH:** [doh-docker/](doh-docker/) runs two doh-proxy processes, one per address family, each forwarding to Pi-hole over the same family. Each process has its own ODoH key, so nginx sends every Oblivious DoH request to the IPv4 one. The image downloads a pinned `doh-proxy` release (`DOH_PROXY_VERSION` in `doh-docker/Dockerfile`, checked against the `DOH_PROXY_SHA256_*` next to it; update all three together) for **x86_64** or **aarch64** only; 32-bit ARM is not supported (see `doh-docker/install-doh-proxy.sh`).
 - **WireGuard:** [wireguard-docker/](wireguard-docker/) holds the server config template, the client script and the container firewall; see [WireGuard](#wireguard).
 - **nginx:** [nginx-docker/](nginx-docker/) holds the templates under `conf/templates/` (processed at container start), shared includes under `conf/common.d/`, the DoT stream proxy under `conf/stream.d/`, and the static site under `html/`. Every HTTPS response carries HSTS with `includeSubDomains; preload`, so once a browser has visited, it refuses plain HTTP for a year on **every** subdomain of `HOST_SERVER_HOSTNAME`, including ones this stack does not serve. Optional subdomain reverse-proxy samples live under `nginx-docker/examples/` (copy into `nginx-docker/conf/templates/` as `*.conf.template` and rebuild; they are not loaded until you do).
-- **Host automation:** [host-scripts/](host-scripts/) holds the firewall, certificate renewal, Pi-hole TLS renewal, the [updates](#updating) and [Alpine package upgrades](#image-versions), and the optional [Hostinger DNS](#hostinger-dns-optional) helpers (`DNS_API`).
+- **Host automation:** [host-scripts/](host-scripts/) holds the firewall, certificate renewal, Pi-hole TLS renewal, the [updates](#updating) and [Alpine package upgrades](#image-versions), and the optional [DNS provider](#dns-provider-optional) helpers.
 
 ### Landing page
 
@@ -299,7 +299,7 @@ nginx serves the Let’s Encrypt certificate for `HOST_SERVER_HOSTNAME`, copied 
 
 2. Issue the certificate:
    - **HTTP-01:** `certbot certonly --webroot -w /var/www/certbot --cert-name <hostname> -d <hostname> -d pi-hole.<hostname>` while nginx is running.
-   - **DNS-01 through Hostinger** (needed for the wildcard): see [DNS-01 through Hostinger](#dns-01-through-hostinger).
+   - **DNS-01 through Hostinger or Spaceship** (needed for the wildcard): see [DNS-01](#dns-01).
    - Keep `--cert-name <hostname>`: nginx and the deploy hook only read `/etc/letsencrypt/live/<hostname>/`. Without it, a later run with other names (switching to DNS-01, for example) is saved as `<hostname>-0001` and never deployed.
 
 3. Certbot 3.2.0 and later run the hook for the first certificate too, so nginx switches to it right away. Older Certbot (Raspberry Pi OS bookworm ships 2.1) does not; run the script once yourself:
@@ -312,54 +312,50 @@ nginx serves the Let’s Encrypt certificate for `HOST_SERVER_HOSTNAME`, copied 
 
 Pi-hole generates its own certificate for the link from nginx (`/etc/pihole/tls.pem`, valid for a year). [host-scripts/pihole-tls-renew.sh](host-scripts/pihole-tls-renew.sh) deletes it once it is within 7 days of expiry and restarts Pi-hole if it is running, so Pi-hole creates a new one; see [systemd service](#systemd-service).
 
-## Hostinger DNS (optional)
+## DNS provider (optional)
 
-The core stack (Unbound, Pi-hole, DoH, nginx, WireGuard) runs without Hostinger. Use this section only if your domain’s DNS is on Hostinger and you want **dynamic DNS** and/or the **DNS-01** Certbot hook. Other certificate methods (HTTP-01, another DNS provider, manual certs) do not need it.
+The core stack (Unbound, Pi-hole, DoH, nginx, WireGuard) runs without this. Use it only if your domain’s DNS is on **Hostinger** or **Spaceship** and you want **dynamic DNS** and/or the **DNS-01** Certbot hook. Other certificate methods (HTTP-01, another DNS provider, manual certs) do not need it.
 
-The scripts talk to Hostinger’s **public DNS API** at `https://developers.hostinger.com` using a **Bearer token**. They are written for a domain whose **DNS zone is managed in Hostinger** (same account as the token).
+[host-scripts/dns.sh](host-scripts/dns.sh) does both, for the provider set in `DNS_PROVIDER` (in any case):
 
-### API token
+| Command | Does |
+|---------|------|
+| `dns.sh update` | Dynamic DNS |
+| `dns.sh auth`, `dns.sh cleanup` | Certbot DNS-01 hooks |
 
-1. Log in to [Hostinger hPanel](https://hpanel.hostinger.com/).
-2. Open the **API** section (hPanel sidebar; search for “API” if needed).
-3. **Generate a new token**, name it, set an expiry if you want, then **copy the token once** and store it safely.
-
-Official overview: [What is Hostinger API?](https://support.hostinger.com/en/articles/10840865-what-is-hostinger-public-api)
+It loads [dns-lib.sh](host-scripts/dns-lib.sh) and the provider’s API calls, [dns-hostinger.sh](host-scripts/dns-hostinger.sh) or [dns-spaceship.sh](host-scripts/dns-spaceship.sh); do not run those three yourself.
 
 ### Settings in `.env`
 
-- **`HOST_SERVER_HOSTNAME`** is required for the stack anyway (TLS, DoH, Pi-hole web domain, WireGuard endpoint). For Hostinger it must also match the **DNS zone name** in Hostinger (e.g. `example.com`) so `/api/dns/v1/zones/${HOST_SERVER_HOSTNAME}` is correct.
-- **`DNS_API`** is your Hostinger API token. **Omit it entirely** if you are not using Hostinger.
+`HOST_SERVER_HOSTNAME` must match the **DNS zone name** at the provider (e.g. `example.com`), and the domain must use the provider’s nameservers.
 
-```bash
-HOST_SERVER_HOSTNAME=example.com
-# Optional — only for Hostinger scripts / DNS-01 hook:
-# DNS_API=your_hostinger_api_token_here
-```
+| Provider | Settings | Where to get the keys |
+|----------|----------|-----------------------|
+| **Hostinger** | `DNS_PROVIDER=hostinger`, `DNS_API` | [hPanel](https://hpanel.hostinger.com/), **API** section |
+| **Spaceship** | `DNS_PROVIDER=spaceship`, `DNS_API_KEY`, `DNS_API_SECRET` | [API Manager](https://www.spaceship.com/application/api-manager/), with only the `dnsrecords:read` and `dnsrecords:write` scopes |
 
-`DNS_API` is never passed to a container. The host scripts take it from the environment or, failing that, read it from the `.env` in the repository, so they also work when Certbot’s own timer runs them.
+On a new domain, remove any parking or URL redirect records on `@` and `*` first.
+
+These settings are never passed to a container. The host scripts take them from the environment or, failing that, read them from the `.env` in the repository, so they also work when Certbot’s own timer runs them.
 
 ### Dynamic DNS
 
-Script: [host-scripts/ddns-hostinger.sh](host-scripts/ddns-hostinger.sh). It points the `@` and `*` records at the host’s public IPv4 and IPv6.
-
-- If **`DNS_API` is unset**, the script **exits successfully** and does nothing (safe for hosts without Hostinger).
-- If set, it detects the host’s public IPv4 (two of the lookup services must agree on it) and its stable global IPv6 (never a temporary or non-global address, and only one that is on the Pi), reads the zone from the API, then **creates or updates** the **`A` and `AAAA` records for `@` and `*`** (TTL 3600). It waits up to a minute for the host to get a global IPv6, which can lag behind IPv4 at boot; without one it exits with an error and changes nothing.
-- The token needs permission to read and update that zone.
-
-[services-docker.service](services-docker.service) runs this script as **`ExecStartPre`** before `docker compose up -d`, so each boot refreshes DNS before services start; a failure there does not stop the stack. Nothing runs it between boots: after your public IPv4 or IPv6 changes, run it again and restart `wireguard` (see [WireGuard](#wireguard)).
-
 ```bash
-sudo sh host-scripts/ddns-hostinger.sh
+sudo sh host-scripts/dns.sh update
 ```
 
-### DNS-01 through Hostinger
+- It points the `@` and `*` **`A` and `AAAA`** records (TTL 3600) at the host’s public IPv4 and IPv6, and replaces any other address on them.
+- If `DNS_PROVIDER` is unset, it **exits successfully** and does nothing. If it is set, a missing key is an error.
+- The public IPv4 is one that two of the lookup services agree on. The IPv6 is the stable global one, never a temporary or non-global address, and only one that is on the Pi. It waits up to a minute for the host to get a global IPv6, which can lag behind IPv4 at boot; without one it exits with an error and changes nothing.
 
-Script: [host-scripts/certbot-dns-hostinger.sh](host-scripts/certbot-dns-hostinger.sh). Use it to issue certificates with Certbot through **DNS-01**, which the wildcard needs.
+[services-docker.service](services-docker.service) runs it as **`ExecStartPre`** before `docker compose up -d`, so each boot refreshes DNS before services start; a failure there does not stop the stack. Nothing runs it between boots: after your public IPv4 or IPv6 changes, run it again and restart `wireguard` (see [WireGuard](#wireguard)).
 
-- Implements Certbot **manual** hooks: `auth` creates `_acme-challenge.<domain>` **TXT** records; `cleanup` removes them.
-- **`DNS_API` and `HOST_SERVER_HOSTNAME` are required** (from the environment or `.env`; the script exits with an error if missing). The records go in the `HOST_SERVER_HOSTNAME` zone, so every `-d` name must be that domain, its wildcard or one of its subdomains.
-- Certbot sets **`CERTBOT_DOMAIN`** and **`CERTBOT_VALIDATION`**; the hook checks public DNS (Google / Cloudflare DNS-over-HTTPS) until the TXT is visible, and fails after **45 s** without it.
+### DNS-01
+
+Issues certificates with Certbot through **DNS-01**, which the wildcard needs.
+
+- `auth` creates the `_acme-challenge.<domain>` **TXT** record and waits until all of the domain’s nameservers, or public DNS (Google / Cloudflare DNS-over-HTTPS), return it, failing after **45 s** without it. `cleanup` removes it; on Hostinger, it removes every TXT record at that name.
+- `DNS_PROVIDER`, the provider’s keys and `HOST_SERVER_HOSTNAME` are required. The records go in the `HOST_SERVER_HOSTNAME` zone, so every `-d` name must be that domain, its wildcard or one of its subdomains.
 
 **Example — first certificate** (run on the host as root, with `certbot`, `curl`, `dig` and this repo at `/opt/Pi4-Docker`):
 
@@ -367,8 +363,8 @@ Script: [host-scripts/certbot-dns-hostinger.sh](host-scripts/certbot-dns-hosting
 certbot certonly \
   --manual \
   --preferred-challenges dns \
-  --manual-auth-hook "/opt/Pi4-Docker/host-scripts/certbot-dns-hostinger.sh auth" \
-  --manual-cleanup-hook "/opt/Pi4-Docker/host-scripts/certbot-dns-hostinger.sh cleanup" \
+  --manual-auth-hook "sh /opt/Pi4-Docker/host-scripts/dns.sh auth" \
+  --manual-cleanup-hook "sh /opt/Pi4-Docker/host-scripts/dns.sh cleanup" \
   --cert-name "example.com" \
   -d "example.com" \
   -d "*.example.com"
@@ -381,7 +377,7 @@ Certbot stores the hooks in the certificate’s renewal configuration (under `/e
 [services-docker.service](services-docker.service) brings the stack up at boot. Before `docker compose up -d --remove-orphans` it runs, in order:
 
 1. [firewall-rules.sh](host-scripts/firewall-rules.sh): applies the firewall.
-2. [ddns-hostinger.sh](host-scripts/ddns-hostinger.sh): updates the Hostinger records when `DNS_API` is set. A failure here does not stop the stack.
+2. [dns.sh update](host-scripts/dns.sh): updates the DNS records at the provider set in `DNS_PROVIDER`. A failure here does not stop the stack.
 3. [certbot-renew.sh](host-scripts/certbot-renew.sh): renews the certificate and deploys it into nginx.
 4. [pihole-tls-renew.sh](host-scripts/pihole-tls-renew.sh): deletes Pi-hole’s TLS certificate when it is within 7 days of expiry, so Pi-hole creates a new one. Pi-hole only does that when it starts, so the script restarts it if it is already running (after a power cut, for example, Docker restarts it before the unit runs).
 
@@ -539,12 +535,12 @@ To confirm what is newest on Docker Hub, use each image’s tags API (for exampl
 - **`wireguard` fails with “Unknown device type”:** load the `wireguard` module at boot (see [Requirements](#requirements)).
 - **Internet only WireGuard clients have no IPv6:** the hostname’s AAAA lookup failed when the container started; restart it (see [WireGuard](#wireguard)).
 - **No updates:** check `journalctl -u services-docker-update`. `can be changed by users other than root` names the first such path; run the `chown`/`chmod` the error prints. `failed to read the checkout` is usually git’s “dubious ownership”: the checkout is not owned by root. An empty journal means it has not run: it is not linked, or the stack has not started since it was linked.
-- **HTTP errors from Hostinger:** wrong token, token without DNS access, or **`HOST_SERVER_HOSTNAME` not matching** the zone name in Hostinger.
-- **Certbot TXT “not visible”:** nameservers for the domain must point at Hostinger’s DNS for the API-written records to be what the public internet resolves; propagation can take a few minutes.
+- **HTTP errors from the DNS provider:** wrong keys, keys without DNS access (both `dnsrecords` scopes on Spaceship), or **`HOST_SERVER_HOSTNAME` not matching** the zone name.
+- **Certbot TXT “not visible”:** nameservers for the domain must point at the provider’s DNS for the API-written records to be what the public internet resolves; propagation can take a few minutes.
 
 ## Security
 
-This stack’s reference posture is the **full public edge** (DNS **53** + DoH **8443** + DoT **853**, plus HTTPS and WireGuard). WAN abuse controls are **per-source** nftables rate limits on **new** flows (see [Firewall and rate limits](#firewall-and-rate-limits)). Review [host-scripts/nftables.conf](host-scripts/nftables.conf) and your **router forwards** (see [Network and ports](#network-and-ports)) so exposure matches. Only full access WireGuard clients can reach the LAN (see [WireGuard](#wireguard)). Key-only SSH (`PasswordAuthentication no`) is recommended. The firewall trusts SSH from the WireGuard container’s address, which a compromised container on the Docker network could fake. With the [update service](#updating), anything pushed to `master` runs as root on the Pi. If you set **`DNS_API`**, treat it like any other **secret** (Hostinger token). WireGuard keys are secrets too. Do not commit `.env`.
+This stack’s reference posture is the **full public edge** (DNS **53** + DoH **8443** + DoT **853**, plus HTTPS and WireGuard). WAN abuse controls are **per-source** nftables rate limits on **new** flows (see [Firewall and rate limits](#firewall-and-rate-limits)). Review [host-scripts/nftables.conf](host-scripts/nftables.conf) and your **router forwards** (see [Network and ports](#network-and-ports)) so exposure matches. Only full access WireGuard clients can reach the LAN (see [WireGuard](#wireguard)). Key-only SSH (`PasswordAuthentication no`) is recommended. The firewall trusts SSH from the WireGuard container’s address, which a compromised container on the Docker network could fake. With the [update service](#updating), anything pushed to `master` runs as root on the Pi. Treat your DNS provider’s API keys like any other **secret**. WireGuard keys are secrets too. Do not commit `.env`.
 
 To **report a vulnerability in this project** (this repo’s compose, scripts, or shipped integration defaults), follow [SECURITY.md](SECURITY.md).
 
