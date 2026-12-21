@@ -1,6 +1,7 @@
 #!/bin/sh
 
 readonly ACME_CHALLENGE_NAME="_acme-challenge"
+readonly CHALLENGE_TTL=60
 readonly DNS_RESOLVER="1.1.1.2"
 readonly IPV4_LOOKUPS="https://api.ipify.org https://ifconfig.me https://icanhazip.com https://checkip.amazonaws.com"
 readonly IPV4_REGEX='^([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$'

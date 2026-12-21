@@ -44,7 +44,7 @@ write_addresses() {
 }
 
 txt_item() {
-    printf '{"type":"TXT","name":"%s","value":"%s","ttl":%s}' "$record_name" "$1" "$RECORD_TTL"
+    printf '{"type":"TXT","name":"%s","value":"%s","ttl":%s}' "$record_name" "$1" "$CHALLENGE_TTL"
 }
 
 txt_values() {
