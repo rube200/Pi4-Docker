@@ -63,6 +63,7 @@ Compose starts Unbound first, then Pi-hole, and the rest once Pi-hole is healthy
 | [services-docker.service](services-docker.service) | systemd unit that runs the host scripts, starts the stack at boot, and starts the update service. |
 | [services-docker-update.service](services-docker-update.service), [services-docker-update.timer](services-docker-update.timer) | Optional systemd unit and timer that run [update.sh](host-scripts/update.sh) hourly, and [apk-upgrade.sh](host-scripts/apk-upgrade.sh), which checks at most every 6 hours (see [Updating](#updating)). |
 | [docs/](docs/) | The overview diagram (SVG, follows the light or dark theme). |
+| [.github/](.github/) | Dependabot config and the nightly doh-proxy update workflow (see [Image versions](#image-versions)). |
 
 ## Requirements
 
@@ -501,7 +502,9 @@ Don't restart `services-docker.service` to update: stopping it runs `docker comp
 
 ### Image versions
 
-Published images and base images are **pinned to specific tags** in `docker-compose.yaml` and Dockerfiles; Dependabot ([.github/dependabot.yml](.github/dependabot.yml)) proposes daily tag updates; it never touches the Alpine packages inside the images. Upgrade deliberately (check upstream release notes), then update tags and test. The Alpine packages inside the local images are whatever the repositories carry at build time (each Dockerfile runs `apk upgrade`). The build cache keeps those packages as they were at the first build, so [apk-upgrade.sh](host-scripts/apk-upgrade.sh) refreshes them (see [Updating](#updating)). To force a check:
+Published images and base images are **pinned to specific tags** in `docker-compose.yaml` and Dockerfiles; Dependabot ([.github/dependabot.yml](.github/dependabot.yml)) proposes daily tag updates, without the default 3-day cooldown. The [update-doh-proxy.yml](.github/workflows/update-doh-proxy.yml) workflow checks for a new doh-proxy release at the same time, builds the image and opens a pull request with the new version and checksums; it needs **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**. Upgrade deliberately (check upstream release notes), then update tags and test.
+
+The Alpine packages inside the local images have no pinned version: each Dockerfile installs the latest ones, and the build cache then keeps them as they were. [apk-upgrade.sh](host-scripts/apk-upgrade.sh) rebuilds the images whose packages have upgrades (see [Updating](#updating)). To force a check:
 
 ```bash
 sudo rm -f /run/pi4-docker/apk-checked

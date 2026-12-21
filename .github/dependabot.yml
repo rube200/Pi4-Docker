@@ -10,6 +10,8 @@ updates:
     schedule:
       interval: cron
       cronjob: "00 00 * * *"
+    cooldown:
+      exclude: ["*"]
     commit-message:
       prefix: deps
     groups:
@@ -22,6 +24,8 @@ updates:
     schedule:
       interval: cron
       cronjob: "00 00 * * *"
+    cooldown:
+      exclude: ["*"]
     commit-message:
       prefix: deps
     ignore:

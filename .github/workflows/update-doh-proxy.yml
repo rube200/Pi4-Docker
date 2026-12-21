@@ -1,0 +1,165 @@
+name: Update doh-proxy
+
+on:
+  schedule:
+    - cron: "00 00 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  DOCKERFILE: doh-docker/Dockerfile
+  GH_TOKEN: ${{ github.token }}
+  UPSTREAM: DNSCrypt/doh-server
+
+jobs:
+  check:
+    name: Check for a new release
+    runs-on: ubuntu-latest
+    outputs:
+      current: ${{ steps.pinned.outputs.version }}
+      latest: ${{ steps.release.outputs.version }}
+      outdated: ${{ steps.compare.outputs.outdated }}
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Read the pinned version
+        id: pinned
+        run: |
+          version=$(sed -n 's/^ARG DOH_PROXY_VERSION=//p' "$DOCKERFILE")
+          if [ -z "$version" ]; then
+              echo "::error::${DOCKERFILE} has no DOH_PROXY_VERSION"
+              exit 1
+          fi
+
+          echo "Pinned version: ${version}"
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      - name: Find the latest release
+        id: release
+        run: |
+          if ! version=$(gh release view --repo "$UPSTREAM" --json tagName --jq .tagName); then
+              echo "::error::Could not read the latest release of ${UPSTREAM}"
+              exit 1
+          fi
+
+          case "$version" in
+              ""|*[!0-9.]*)
+                  echo "::error::The latest release of ${UPSTREAM} has an unexpected version: '${version}'"
+                  exit 1
+                  ;;
+          esac
+
+          echo "Latest version: ${version}"
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+
+      - name: Compare the versions
+        id: compare
+        env:
+          CURRENT: ${{ steps.pinned.outputs.version }}
+          LATEST: ${{ steps.release.outputs.version }}
+        run: |
+          if [ "$LATEST" = "$CURRENT" ]; then
+              echo "::notice::doh-proxy ${CURRENT} is up to date"
+              exit 0
+          fi
+
+          if ! proposed=$(gh pr list --head "deps/doh-proxy-${LATEST}" --state all --json number --jq length); then
+              echo "::error::Could not check for an existing pull request"
+              exit 1
+          fi
+
+          if [ "$proposed" -gt 0 ]; then
+              echo "::notice::doh-proxy ${LATEST} already has a pull request, open or closed"
+              exit 0
+          fi
+
+          echo "::notice::doh-proxy ${LATEST} is available, ${CURRENT} is pinned"
+          echo "outdated=true" >>"$GITHUB_OUTPUT"
+
+  update:
+    name: Propose the update
+    needs: check
+    if: needs.check.outputs.outdated == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BRANCH: deps/doh-proxy-${{ needs.check.outputs.latest }}
+      LATEST: ${{ needs.check.outputs.latest }}
+      TITLE: "deps: bump doh-proxy from ${{ needs.check.outputs.current }} to ${{ needs.check.outputs.latest }} in /doh-docker"
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Download the release
+        run: |
+          for arch in aarch64 x86_64; do
+              archive="doh-proxy_${LATEST}_linux-${arch}.tar.bz2"
+              if ! gh release download "$LATEST" --repo "$UPSTREAM" --pattern "$archive" --output "${RUNNER_TEMP}/${arch}.tar.bz2"; then
+                  echo "::error::Could not download ${archive}"
+                  exit 1
+              fi
+          done
+
+      - name: Update the version and checksums
+        run: |
+          set_arg() {
+              sed -i "s/^ARG $1=.*/ARG $1=$2/" "$DOCKERFILE"
+              if ! grep -qx "ARG $1=$2" "$DOCKERFILE"; then
+                  echo "::error::${DOCKERFILE} has no $1 to update"
+                  exit 1
+              fi
+          }
+
+          set_arg DOH_PROXY_VERSION "$LATEST"
+          for arch in aarch64 x86_64; do
+              checksum=$(sha256sum "${RUNNER_TEMP}/${arch}.tar.bz2")
+              set_arg "DOH_PROXY_SHA256_${arch^^}" "${checksum%% *}"
+          done
+
+          git diff "$DOCKERFILE"
+
+      - name: Build the image
+        run: |
+          if ! docker build --tag doh-proxy-update doh-docker; then
+              echo "::error::The image does not build with doh-proxy ${LATEST}"
+              exit 1
+          fi
+
+      - name: Start doh-proxy
+        run: |
+          if ! docker run --rm --entrypoint doh-proxy doh-proxy-update --version; then
+              echo "::error::doh-proxy ${LATEST} does not start in the image"
+              exit 1
+          fi
+
+      - name: Push the branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$BRANCH"
+          git commit --message "$TITLE" "$DOCKERFILE"
+          if ! git push --force origin "$BRANCH"; then
+              echo "::error::Could not push ${BRANCH}"
+              exit 1
+          fi
+
+      - name: Open the pull request
+        run: |
+          if ! url=$(gh pr create \
+              --head "$BRANCH" \
+              --title "$TITLE" \
+              --body "Release notes: https://github.com/${UPSTREAM}/releases/tag/${LATEST}" \
+              --label dependencies,docker); then
+              echo "::error::Could not open the pull request. Check that Settings > Actions > General > Allow GitHub Actions to create and approve pull requests is on"
+              exit 1
+          fi
+
+          echo "::notice::Opened ${url}"
