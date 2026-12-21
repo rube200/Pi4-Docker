@@ -43,8 +43,26 @@ write_addresses() {
     fi
 }
 
+txt_item() {
+    printf '{"type":"TXT","name":"%s","value":"%s","ttl":%s}' "$record_name" "$1" "$RECORD_TTL"
+}
+
+txt_values() {
+    printf '%s\n' "$records_list" \
+        | grep -F '"type":"TXT"' \
+        | grep -F "\"name\":\"${record_name}\"" \
+        | sed -n 's/.*"value":"\([^"]*\)".*/\1/p'
+}
+
 create_txt() {
-    zone_api_json PUT "{\"items\":[{\"type\":\"TXT\",\"name\":\"${record_name}\",\"value\":\"${record_value}\",\"ttl\":${RECORD_TTL}}]}"
+    fetch_records
+    _items=$(txt_item "$record_value")
+    for _value in $(txt_values); do
+        if [ "$_value" != "$record_value" ]; then
+            _items="${_items},$(txt_item "$_value")"
+        fi
+    done
+    zone_api_json PUT "{\"items\":[${_items}]}"
     require_http "create the TXT record" 204
 }
 
