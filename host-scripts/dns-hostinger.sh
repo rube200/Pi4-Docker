@@ -14,17 +14,17 @@ fetch_records() {
 }
 
 zone_entry() {
-    printf '{"name":"%s","records":[{"content":"%s"}],"ttl":%s,"type":"%s"}' "$1" "$2" "$RECORD_TTL" "$3"
+    printf '{"name":"%s","records":[{"content":"%s"}],"ttl":%s,"type":"%s"}' "$1" "$2" "$4" "$3"
 }
 
 write_addresses() {
-    _entries="$(zone_entry '@' "$public_ip" A),$(zone_entry '*' "$public_ip" A),$(zone_entry '@' "$public_ip6" AAAA),$(zone_entry '*' "$public_ip6" AAAA)"
+    _entries="$(zone_entry '@' "$public_ip" A "$RECORD_TTL"),$(zone_entry '*' "$public_ip" A "$RECORD_TTL"),$(zone_entry '@' "$public_ip6" AAAA "$RECORD_TTL"),$(zone_entry '*' "$public_ip6" AAAA "$RECORD_TTL")"
     zone_api_json PUT "{\"overwrite\":true,\"zone\":[${_entries}]}"
     require_http "write DNS records" 200 201
 }
 
 create_txt() {
-    zone_api_json PUT "{\"overwrite\":false,\"zone\":[$(zone_entry "$record_name" "$record_value" TXT)]}"
+    zone_api_json PUT "{\"overwrite\":false,\"zone\":[$(zone_entry "$record_name" "$record_value" TXT "$CHALLENGE_TTL")]}"
     require_http "create the TXT record" 200 201
 }
 
